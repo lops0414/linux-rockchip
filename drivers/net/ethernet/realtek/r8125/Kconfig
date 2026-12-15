@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config R8125
+	tristate "Realtek 8125 2.5G Ethernet support (vendor driver)"
+	depends on PCI
+	select CRC32
+	help
+	  Say Y or M here to build Realtek's RTL8125 2.5GbE driver
+	  (version 9.018.00, imported from the realtek-r8125 DKMS package).
+
+	  This is the vendor driver used on RK3588 boards such as the
+	  Orange Pi 5 Max, where it is preferred over the in-tree r8169
+	  driver. Do not enable R8169 and R8125 at the same time for the
+	  same PCIe device.
