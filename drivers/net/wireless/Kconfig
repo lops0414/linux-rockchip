@@ -31,7 +31,6 @@ source "drivers/net/wireless/microchip/Kconfig"
 source "drivers/net/wireless/purelifi/Kconfig"
 source "drivers/net/wireless/ralink/Kconfig"
 source "drivers/net/wireless/realtek/Kconfig"
-source "drivers/net/wireless/rockchip_wlan/Kconfig"
 source "drivers/net/wireless/rsi/Kconfig"
 source "drivers/net/wireless/silabs/Kconfig"
 source "drivers/net/wireless/st/Kconfig"
@@ -115,3 +114,4 @@ config VIRT_WIFI
 	  are wifi connections through a special rtnetlink device.
 
 endif # WLAN
+source "drivers/net/wireless/bcmdhd_sdio/Kconfig"
