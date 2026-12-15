@@ -545,3 +545,8 @@ endif
 obj-$(CONFIG_AP6XXX) += $(MODULE_NAME).o
 $(MODULE_NAME)-objs += $(DHDOFILES)
 ccflags-y := $(EXTRA_CFLAGS)
+
+# Out-of-tree builds (make O=...) run from the build directory, so the vendor
+# Makefile's -I$(src)/... paths (which are relative to the source tree) do not
+# resolve. Anchor the vendor include paths at $(srctree) instead.
+ccflags-y += -I$(srctree)/$(src) -I$(srctree)/$(src)/include
