@@ -1129,31 +1129,13 @@ __drm_gpuvm_prepare_objects(struct drm_gpuvm *gpuvm,
 		ret = exec_prepare_obj(exec, vm_bo->obj, num_fences);
 		if (ret)
 			break;
+
+		if (vm_bo->evicted)
+			drm_gpuvm_bo_list_add(vm_bo, evict, true);
 	}
 	/* Drop ref in case we break out of the loop. */
 	drm_gpuvm_bo_put(vm_bo);
 	restore_vm_bo_list(gpuvm, extobj);
-
-	return ret;
-}
-
-static int
-drm_gpuvm_prepare_objects_locked(struct drm_gpuvm *gpuvm,
-				 struct drm_exec *exec,
-				 unsigned int num_fences)
-{
-	struct drm_gpuvm_bo *vm_bo;
-	int ret = 0;
-
-	drm_gpuvm_resv_assert_held(gpuvm);
-	list_for_each_entry(vm_bo, &gpuvm->extobj.list, list.entry.extobj) {
-		ret = exec_prepare_obj(exec, vm_bo->obj, num_fences);
-		if (ret)
-			break;
-
-		if (vm_bo->evicted)
-			drm_gpuvm_bo_list_add(vm_bo, evict, false);
-	}
 
 	return ret;
 }
@@ -1186,11 +1168,30 @@ drm_gpuvm_prepare_objects(struct drm_gpuvm *gpuvm,
 			  struct drm_exec *exec,
 			  unsigned int num_fences)
 {
+	/*
+	 * Always iterate the extobj list through the refcounted, spinlock
+	 * protected helper. The list is mutated from paths that may not hold the
+	 * GPUVM dma-resv lock (e.g. the last drm_gpuvm_bo_put() of a mapping
+	 * being torn down), so walking it with list_for_each_entry() while
+	 * holding only the dma-resv lock can dereference a vm_bo that is being
+	 * destroyed and corrupt the list.
+	 *
+	 * Note: this is the minimal, self-contained subset of the semantics of
+	 * the deferred vm_bo cleanup rework done upstream in v6.19
+	 * (drm_gpuva_unlink_defer(), drm_gpuvm_bo_put_deferred() and
+	 * drm_gpuvm_bo_deferred_cleanup(); around 671 changed lines in this
+	 * file). When this tree is rebased onto a kernel that contains that
+	 * rework, this lock-everything approach should be dropped in favour of
+	 * the upstream deferred cleanup code.
+	 *
+	 * Lock order: the extobj/evict spinlocks are always taken inside the
+	 * dma-resv lock (never the other way around); the iterator drops the
+	 * spinlock before calling drm_exec_prepare_obj().
+	 */
 	if (drm_gpuvm_resv_protected(gpuvm))
-		return drm_gpuvm_prepare_objects_locked(gpuvm, exec,
-							num_fences);
-	else
-		return __drm_gpuvm_prepare_objects(gpuvm, exec, num_fences);
+		drm_gpuvm_resv_assert_held(gpuvm);
+
+	return __drm_gpuvm_prepare_objects(gpuvm, exec, num_fences);
 }
 EXPORT_SYMBOL_GPL(drm_gpuvm_prepare_objects);
 
@@ -1396,7 +1397,7 @@ drm_gpuvm_validate_locked(struct drm_gpuvm *gpuvm, struct drm_exec *exec)
 
 		dma_resv_assert_held(vm_bo->obj->resv);
 		if (!vm_bo->evicted)
-			drm_gpuvm_bo_list_del_init(vm_bo, evict, false);
+			drm_gpuvm_bo_list_del_init(vm_bo, evict, true);
 	}
 
 	return ret;
@@ -1503,13 +1504,18 @@ drm_gpuvm_bo_destroy(struct kref *kref)
 	struct drm_gpuvm *gpuvm = vm_bo->vm;
 	const struct drm_gpuvm_ops *ops = gpuvm->ops;
 	struct drm_gem_object *obj = vm_bo->obj;
-	bool lock = !drm_gpuvm_resv_protected(gpuvm);
 
-	if (!lock)
+	if (drm_gpuvm_resv_protected(gpuvm))
 		drm_gpuvm_resv_assert_held(gpuvm);
 
-	drm_gpuvm_bo_list_del(vm_bo, extobj, lock);
-	drm_gpuvm_bo_list_del(vm_bo, evict, lock);
+	/*
+	 * Always take the internal list locks, even when the GPUVM is
+	 * resv-protected: the lists are iterated with a lockless, refcounted
+	 * iterator (see drm_gpuvm_prepare_objects()), which relies on removals
+	 * being serialized by the same spinlocks.
+	 */
+	drm_gpuvm_bo_list_del(vm_bo, extobj, true);
+	drm_gpuvm_bo_list_del(vm_bo, evict, true);
 
 	drm_gem_gpuva_assert_lock_held(obj);
 	list_del(&vm_bo->list.entry.gem);
@@ -1671,13 +1677,17 @@ void
 drm_gpuvm_bo_extobj_add(struct drm_gpuvm_bo *vm_bo)
 {
 	struct drm_gpuvm *gpuvm = vm_bo->vm;
-	bool lock = !drm_gpuvm_resv_protected(gpuvm);
 
-	if (!lock)
+	if (drm_gpuvm_resv_protected(gpuvm))
 		drm_gpuvm_resv_assert_held(gpuvm);
 
+	/*
+	 * The extobj list is always protected by its own spinlock, even for
+	 * resv-protected GPUVM instances, so that concurrent iteration and
+	 * removal can never corrupt the list.
+	 */
 	if (drm_gpuvm_is_extobj(gpuvm, vm_bo->obj))
-		drm_gpuvm_bo_list_add(vm_bo, extobj, lock);
+		drm_gpuvm_bo_list_add(vm_bo, extobj, true);
 }
 EXPORT_SYMBOL_GPL(drm_gpuvm_bo_extobj_add);
 
@@ -1694,7 +1704,7 @@ drm_gpuvm_bo_evict(struct drm_gpuvm_bo *vm_bo, bool evict)
 {
 	struct drm_gpuvm *gpuvm = vm_bo->vm;
 	struct drm_gem_object *obj = vm_bo->obj;
-	bool lock = !drm_gpuvm_resv_protected(gpuvm);
+	bool resv_protected = drm_gpuvm_resv_protected(gpuvm);
 
 	dma_resv_assert_held(obj->resv);
 	vm_bo->evicted = evict;
@@ -1703,13 +1713,13 @@ drm_gpuvm_bo_evict(struct drm_gpuvm_bo *vm_bo, bool evict)
 	 * internal spinlocks, since in this case the evicted list is protected
 	 * with the VM's common dma-resv lock.
 	 */
-	if (drm_gpuvm_is_extobj(gpuvm, obj) && !lock)
+	if (drm_gpuvm_is_extobj(gpuvm, obj) && resv_protected)
 		return;
 
 	if (evict)
-		drm_gpuvm_bo_list_add(vm_bo, evict, lock);
+		drm_gpuvm_bo_list_add(vm_bo, evict, true);
 	else
-		drm_gpuvm_bo_list_del_init(vm_bo, evict, lock);
+		drm_gpuvm_bo_list_del_init(vm_bo, evict, true);
 }
 EXPORT_SYMBOL_GPL(drm_gpuvm_bo_evict);
 
