@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BCMDHD
+	tristate "Broadcom FullMAC wireless cards support (Unified 3-in-1 SDIO/PCIe/USB)"
+	depends on MMC || PCI || USB
+	select CFG80211
+	select WIRELESS_EXT
+	select WEXT_PRIV
+	help
+	  Unified single-module Broadcom bcmdhd FullMAC wireless driver
+	  supporting SDIO, PCIe, and USB backends with runtime bus_mode
+	  dynamic switching (auto/sdio/pcie/usb).
+
+config BCMDHD_UNIFIED
+	bool "Unified 3-in-1 SDIO/PCIe/USB runtime switching"
+	depends on BCMDHD && MMC && PCI && USB
+	default y
+	help
+	  Build SDIO, PCIe, and USB backends together into a single bcmdhd
+	  driver binary with runtime bus_mode selection.
+
+config BCMDHD_SDIO
+	bool "SDIO bus interface support"
+	depends on BCMDHD && MMC
+	default y
+
+config BCMDHD_PCIE
+	bool "PCIe bus interface support"
+	depends on BCMDHD && PCI
+	default y
+
+config BCMDHD_USB
+	bool "USB bus interface support"
+	depends on BCMDHD && USB
+	default y
+
+config BCMDHD_OOB
+	bool "Out-of-Band Interrupt support"
+	depends on BCMDHD && (BCMDHD_SDIO || BCMDHD_PCIE)
+	default y
+	help
+	  Use WL_HOST_WAKE Out-of-Band interrupt.
+
+config BCMDHD_FW_PATH
+	depends on BCMDHD
+	string "Firmware path"
+	default "/lib/firmware/ap6275p/fw_bcmdhd.bin"
+	help
+	  Path to the firmware file.
+
+config BCMDHD_NVRAM_PATH
+	depends on BCMDHD
+	string "NVRAM path"
+	default "/lib/firmware/ap6275p/nvram.txt"
+	help
+	  Path to the calibration file.
+
+config BCMDHD_CLM_PATH
+	depends on BCMDHD
+	string "CLM blob path"
+	default "/lib/firmware/ap6275p/clm_bcmdhd.blob"
+	help
+	  Path to the CLM blob file.
